@@ -1,0 +1,5 @@
+# Replace all three absolute paths locally. Keep keys and invitation tokens out of Codex.
+[mcp_servers.orchestra_peer]
+command = "C:/Program Files/nodejs/node.exe"
+args = ["C:/OrchestraPeer/cli.mjs", "mcp", "--home", "C:/Users/ME/AppData/Local/Orchestra/Peer"]
+required = false

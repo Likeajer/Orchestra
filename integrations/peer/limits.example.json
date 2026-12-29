@@ -1,0 +1,12 @@
+{
+  "max_bytes": 8192,
+  "max_pending": 200,
+  "per_minute": 30,
+  "max_db_mib": 128,
+  "retention_ms": 259200000,
+  "history_days": 30,
+  "invite_ms": 600000,
+  "poll_ms": 3000,
+  "retry_max_ms": 60000,
+  "timeout_ms": 10000
+}

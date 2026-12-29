@@ -1,0 +1,13 @@
+{
+  "device_ref": "studio",
+  "enabled": false,
+  "command": "/absolute/path/to/codex",
+  "projects": [
+    {
+      "project_ref": "course",
+      "cwd": "/absolute/path/to/an/approved/project",
+      "allow": ["dispatch", "message"],
+      "approval": "local"
+    }
+  ]
+}
