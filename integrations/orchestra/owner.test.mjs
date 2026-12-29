@@ -12,10 +12,13 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { localDecision } from '../dot/control-store.mjs';
 import { manageIdentity } from '../dot/control-identity.mjs';
 import { id } from '../peer/common.mjs';
+import { lab } from '../peer/test-lab.mjs';
+import { bindMobile, unbindMobile } from '../peer/mobile.mjs';
+import { collaboration } from '../peer/collab.mjs';
 import { gatewayInit, startGateway } from './gateway.mjs';
 import { grantOwner, setupOwner, startOwner } from './owner.mjs';
 
-async function fixture(t) {
+async function fixture(t, features = {}) {
   const temp = mkdtempSync(join(realpathSync.native(tmpdir()), 'owner-mcp-'));
   const hub = join(temp, 'gateway'),
     root = join(temp, 'device'),
@@ -26,7 +29,7 @@ async function fixture(t) {
   await once(probe, 'listening');
   const origin = 'http://127.0.0.1:' + probe.address().port;
   await new Promise((done) => probe.close(done));
-  gatewayInit(hub, { origin, device_ref: 'studio', plaintext: true });
+  gatewayInit(hub, { origin, device_ref: 'studio', plaintext: true, ...features });
   const gateway = await startGateway(hub);
   const channel = JSON.parse(readFileSync(join(hub, 'device.json')));
   const policy = {
@@ -153,5 +156,54 @@ test('credential separation, blocked impersonation and no owner action from an u
   assert.equal((await mcp(f.channel.device_key)).status, 401);
   assert.equal((await (await mcp(owner.owner_key)).json()).result.structuredContent.error, 'INVALID_ARGUMENT');
   assert.equal(await f.app.poll(), 0);
+  assert.equal(f.executions.length, 0);
+});
+
+test('self-hosted Mobile requires both a device grant and an explicit collaboration binding, only offers drafts', async (t) => {
+  const f = await fixture(t, { peer: true, collab: true });
+  const tools = (await f.client.listTools()).tools.filter((t) => t.name.startsWith('orchestra_collab_'));
+  assert.equal(tools.length, 5);
+  assert.ok(tools.every((t) => t.inputSchema.properties.device_ref.enum[0] === 'studio'));
+  const { a, b, link } = lab(t),
+    [x, y] = await link();
+  const owner = collaboration(a.store),
+    other = collaboration(b.store);
+  owner.join(x.peer_ref);
+  other.join(y.peer_ref);
+  for (const n of [a, b, a]) await n.worker.tick();
+  const pairing = await f.call('overview');
+  const grant = grantOwner(f.root, pairing.pairing_ref, { project: 'course', actions: ['message'] });
+  const device_ref = 'studio';
+  bindMobile(a.store, f.root, grant.grant_id);
+  assert.equal((await f.call('collab_list', { device_ref })).error, 'DISABLED');
+  unbindMobile(a.store, f.root);
+  bindMobile(a.store, f.root, grant.grant_id, true);
+  const channels = (await f.call('collab_list', { device_ref })).data.channels;
+  assert.equal(channels[0].state, 'active');
+  const args = {
+    device_ref,
+    peer_ref: channels[0].peer_ref,
+    request_id: id(),
+    command: {
+      type: 'scope_request',
+      project: 'course',
+      actions: ['public_status'],
+      fields: ['status'],
+    },
+  };
+  const packet = await f.call('collab_draft', args);
+  assert.equal(packet.data.state, 'pending_approval');
+  await a.worker.tick();
+  await b.worker.tick();
+  assert.equal(other.list().items.length, 0);
+  const detail = owner.show(packet.data.operation_ref);
+  owner.approve(detail.operation_ref, detail.approval_ref, true);
+  await a.worker.tick();
+  await b.worker.tick();
+  await a.worker.tick();
+  assert.equal(other.list().items[0].state, 'requested');
+  assert.equal((await f.call('collab_status', { device_ref, request_id: args.request_id })).data.state, 'received');
+  manageIdentity(f.root, 'revoke', { ref: grant.grant_id });
+  assert.equal((await f.call('collab_list', { device_ref })).error, 'FORBIDDEN');
   assert.equal(f.executions.length, 0);
 });

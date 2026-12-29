@@ -2,6 +2,7 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { checkText, deviceKey, fail, failure, parse, pendingRevocation, ref } from './common.mjs';
 import { boundary, response, sameLink, transport } from './wire.mjs';
+import { syncCollab } from './collab-sync.mjs';
 
 const retryable = new Set(['UNAVAILABLE', 'INTERNAL', 'RATE_LIMIT', 'QUEUE_FULL', 'STORAGE_FULL']);
 const uncertain = new Set(['UNAVAILABLE', 'INTERNAL', 'INVALID_RESPONSE', 'NOT_FOUND']);
@@ -95,14 +96,14 @@ export function pairing(store, request = (action, args) => connection(store)(act
 // Retransmission can rearm an ACK but cannot insert another visible copy or advance read state.
 export function receive(store, c, packet) {
   const data = response('pull', packet);
-  if (!sameLink(c, data)) fail('INVALID_RESPONSE');
+  if (data.channel_id || !sameLink(c, data)) fail('INVALID_RESPONSE');
   store.atomic(() => {
     store.enabled();
     const current = store.find('peer_ref', c.peer_ref);
     if (current.state !== 'active' || !current.confirmed || !sameLink(c, current)) fail('REVOKED');
     let cursor = current.pulled;
     for (const m of data.items.sort((a, b) => a.relay_cursor - b.relay_cursor)) {
-      if (!sameLink(c, m) || m.expires_at <= store.clock() || m.sent_at > store.clock() + 30000)
+      if (m.channel_id || !sameLink(c, m) || m.expires_at <= store.clock() || m.sent_at > store.clock() + 30000)
         fail('INVALID_RESPONSE');
       checkText(m.text, store.limits);
       const prior = store.one(
@@ -149,7 +150,7 @@ export function receive(store, c, packet) {
 // Bind a receipt to its original direction and generation. Terminal evidence cannot be downgraded.
 export function settle(store, c, op, raw) {
   const proof = response('status', raw);
-  if (!sameLink(c, proof) || proof.message_id !== op.message_id) fail('INVALID_RESPONSE');
+  if (proof.channel_id || !sameLink(c, proof) || proof.message_id !== op.message_id) fail('INVALID_RESPONSE');
   store.atomic(() => {
     store.enabled();
     const live = store.find('peer_ref', c.peer_ref);
@@ -253,6 +254,7 @@ export function synchronizer(store, request = connection(store)) {
           relay_cursor: m.relay_cursor,
         });
         if (
+          receipt.channel_id ||
           !sameLink(c, receipt) ||
           receipt.state !== 'received' ||
           receipt.message_id !== m.message_id ||
@@ -296,6 +298,8 @@ export function synchronizer(store, request = connection(store)) {
       clock()
     ))
       await send(c, op);
+    // An optional subscription has independent cursors and retries. It cannot disable text delivery.
+    await syncCollab(store, live, request, retryAt);
   }
   async function tick() {
     if (busy) return;

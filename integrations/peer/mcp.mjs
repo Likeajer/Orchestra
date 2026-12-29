@@ -4,21 +4,24 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { callPeer, peerTools } from './contract.mjs';
 import { failure } from './common.mjs';
+import { collaboration } from './collab.mjs';
+import { callLiveCollab, collabTools } from './collab-contract.mjs';
 
 export async function stdio(store) {
   const server = new Server({ name: 'orchestra-peer', version: '1.0.0' }, { capabilities: { tools: {} } });
   server.setRequestHandler(ListToolsRequestSchema, () => {
     try {
       store.enabled();
-      return { tools: peerTools };
+      return { tools: collaboration(store).available() ? [...peerTools, ...collabTools] : peerTools };
     } catch {
       return { tools: [] };
     }
   });
-  server.setRequestHandler(CallToolRequestSchema, ({ params }) => {
+  server.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
     let result;
     try {
-      result = callPeer(store, params.name, params.arguments ?? {});
+      const method = params.name.startsWith('orchestra_collab_') ? callLiveCollab : callPeer;
+      result = await method(store, params.name, params.arguments ?? {});
     } catch (e) {
       result = failure(e);
     }

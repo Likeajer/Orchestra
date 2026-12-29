@@ -81,6 +81,12 @@ export const codes = [
   'INVALID_RESPONSE',
   'INTERNAL',
   'ALREADY_INITIALIZED',
+  'BUDGET_EXCEEDED',
+  'STALE_VERSION',
+  'DEPENDENCY_BLOCKED',
+  'SCOPE_DENIED',
+  'REVIEW_REQUIRED',
+  'WORKER_FAILED',
 ];
 export class PeerError extends Error {
   constructor(code, retry = 0) {
@@ -223,7 +229,7 @@ export function authorizeOwner(root, password) {
 }
 
 // Each node owns a separate database. Single-writer transactions include the receipt for the corresponding effect.
-export function database(root, name, limits, sql, initialize = false) {
+export function database(root, name, limits, sql, initialize = false, supported = 1) {
   const path = join(root, name);
   if (initialize) writeFileSync(path, '', { flag: 'wx', mode: 0o600 });
   const db = new DatabaseSync(privateFile(path));
@@ -244,7 +250,7 @@ export function database(root, name, limits, sql, initialize = false) {
   try {
     db.exec('PRAGMA busy_timeout=4000; PRAGMA synchronous=FULL; PRAGMA secure_delete=ON; PRAGMA foreign_keys=ON;');
     if (initialize) atomic(() => db.exec(sql + '; PRAGMA user_version=1;'));
-    if (one('PRAGMA user_version').user_version !== 1) fail('INVALID_VERSION');
+    if (![1, supported].includes(Number(one('PRAGMA user_version').user_version))) fail('INVALID_VERSION');
     const page = Number(one('PRAGMA page_size').page_size);
     db.exec('PRAGMA max_page_count=' + Math.floor((limits.max_db_mib * 1048576) / page));
     // Reserve space for acknowledgments, cancellation and cleanup at the hard SQLite ceiling.

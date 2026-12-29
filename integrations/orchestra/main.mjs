@@ -46,7 +46,7 @@ const {
       ].map((k) => [k, { type: 'string' }])
     ),
     ...Object.fromEntries(
-      ['test-loopback', 'peer', 'workshop', 'wake', 'external'].map((k) => [k, { type: 'boolean' }])
+      ['test-loopback', 'peer', 'collab', 'workshop', 'wake', 'external'].map((k) => [k, { type: 'boolean' }])
     ),
   },
 });
@@ -141,6 +141,7 @@ async function main() {
       origin: opts.origin,
       plaintext: !!opts['test-loopback'],
       peer: !!opts.peer,
+      collab: !!opts.collab,
       wake: !!opts.wake,
       workshop: !!opts.workshop,
     });

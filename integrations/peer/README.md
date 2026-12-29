@@ -14,3 +14,5 @@ The tools are `orchestra_peer_list`, `orchestra_peer_send`, `orchestra_peer_repl
 TLS protects transport. The trusted relay sees message bodies for up to 72 hours and clears them after confirmation or revocation. Local history defaults to 30 days. See [limits](limits.example.json). The gateway cannot turn a peer into an owner. With a separately authorized Mobile profile, bind the exact owner grant using `node cli.mjs mobile-link GRANT_ID --mobile-root /private/agent --home /private/peer`. Revoke this access with `mobile-unlink`.
 
 中文操作顺序为本机初始化、管理员登记公开设备引用、双方启用同步、一次性邀请、独立核对设备指纹与校验码、各自确认。MCP 只可拟稿。主人核对收件人与正文后在本机批准。收到带引用的回复后可在同一通信对话中继续。
+
+For scoped, opt-in project work, read [Collaboration](COLLABORATION.md) before upgrading. Stop Peer processes and back up private directories first. The new relay upgrades to database version 2. Each local Peer upgrades only when collaboration is explicitly enabled. Text pairing by itself never grants project authority.

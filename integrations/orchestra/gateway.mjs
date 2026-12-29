@@ -8,10 +8,12 @@ import { timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
 import { controlTools, developmentInput } from '../dot/control-contract.mjs';
 import { peerTools } from '../peer/contract.mjs';
+import { collabTools } from '../peer/collab-contract.mjs';
 import {
   credential,
   database,
   digest,
+  fail,
   id,
   limitsSchema,
   parse,
@@ -28,6 +30,7 @@ export const channel = z.strictObject({
   origin: z.string(),
   plaintext: z.boolean(),
   peer: z.boolean().default(false),
+  collab: z.boolean().default(false),
   workshop: z.boolean().default(false),
   wake: z.boolean().default(false),
 });
@@ -54,6 +57,7 @@ const jobRef = /^[0-9a-f]{32}$/;
 // Enrollment emits separate local files. Neither credential is included in the MCP catalogue.
 export function gatewayInit(root, config) {
   const p = parse(channel, config);
+  if (p.collab && !p.peer) fail('INVALID_ARGUMENT');
   p.origin = relayOrigin(p.origin, p.plaintext);
   privateRoot(root);
   const device_key = token(),
@@ -77,10 +81,11 @@ export function ownerTools(config) {
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
     });
   if (config.peer)
-    for (const t of structuredClone(peerTools)) {
+    for (const t of structuredClone(config.collab ? [...peerTools, ...collabTools] : peerTools)) {
       t.inputSchema.properties.device_ref = { type: 'string' };
       t.inputSchema.required = [...(t.inputSchema.required ?? []), 'device_ref'];
       if (t.name === 'orchestra_peer_inbox') t.inputSchema.properties.limit.maximum = 3;
+      if (t.name === 'orchestra_collab_list') t.inputSchema.properties.limit.maximum = 10;
       tools.push(t);
     }
   for (const t of tools) {
@@ -108,10 +113,7 @@ const json = async (req) => JSON.parse(new TextDecoder('utf-8', { fatal: true })
 export async function startGateway(root, { host = '127.0.0.1', port, cert, key } = {}) {
   const conf = readPrivate(root, 'gateway.json');
   const origin = new URL(relayOrigin(conf.origin, conf.plaintext));
-  if (
-    (conf.plaintext && (host !== '127.0.0.1' || origin.protocol !== 'http:')) ||
-    (!conf.plaintext && (!cert || !key))
-  )
+  if ((conf.plaintext && (host !== '127.0.0.1' || origin.protocol !== 'http:')) || (!conf.plaintext && (!cert || !key)))
     throw Error('TLS_REQUIRED');
   const tls = conf.plaintext ? null : { cert: readFileSync(cert), key: readFileSync(key), minVersion: 'TLSv1.2' };
   const store = database(root, 'gateway.sqlite', limitsSchema.parse({ max_db_mib: 256 }));
@@ -245,8 +247,7 @@ export async function startGateway(root, { host = '127.0.0.1', port, cert, key }
     }
     if (req.method === 'GET' && parts.length === 3 && parts[1] === 'download' && jobRef.test(parts[2])) {
       const proof = await call('orchestra_task_brief', { operation_ref: parts[2] });
-      if (!proof.ok || !proof.data?.artifact_ready || proof.data.operation_ref !== parts[2])
-        return send(403, denied());
+      if (!proof.ok || !proof.data?.artifact_ready || proof.data.operation_ref !== parts[2]) return send(403, denied());
       return file('output', parts[2]);
     }
     if (companion && parts.length === 5 && parts[3] === conf.actor && jobRef.test(parts[4])) {
@@ -254,13 +255,7 @@ export async function startGateway(root, { host = '127.0.0.1', port, cert, key }
       if (req.method === 'PUT' && parts[2] === 'artifact') {
         const data = await body(req, maxZip);
         space(data.length);
-        run(
-          "INSERT OR REPLACE INTO files VALUES(?,?,'output',?,?)",
-          conf.actor,
-          parts[4],
-          Date.now() + 3600000,
-          data
-        );
+        run("INSERT OR REPLACE INTO files VALUES(?,?,'output',?,?)", conf.actor, parts[4], Date.now() + 3600000, data);
         return send(200, { ok: true });
       }
     }

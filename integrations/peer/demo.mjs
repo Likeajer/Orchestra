@@ -12,6 +12,13 @@ import assert from 'node:assert/strict';
 import { pathToFileURL } from 'node:url';
 
 const cli = join(import.meta.dirname, 'cli.mjs');
+// Explicit inventories catch accidental registration of administrative tools on either surface.
+export const inventory = (collab = false) =>
+  [
+    ...['inbox', 'list', 'mark_read', 'reply', 'send', 'status'].map((k) => 'orchestra_peer_' + k),
+    ...(collab ? ['artifact', 'draft', 'events', 'list', 'status'].map((k) => 'orchestra_collab_' + k) : []),
+  ].sort();
+export const toolName = (action) => (action.startsWith('collab_') ? 'orchestra_' + action : 'orchestra_peer_' + action);
 export async function until(fn, ms = 15000) {
   const end = Date.now() + ms;
   do {
@@ -94,7 +101,7 @@ export function laboratory() {
       },
     };
   }
-  async function connect(name, disabled = false) {
+  async function connect(name, disabled = false, collab = false) {
     const client = new Client({ name: 'peer-acceptance', version: '1' });
     clients.add(client);
     await client.connect(
@@ -106,13 +113,10 @@ export function laboratory() {
       })
     );
     const tools = (await client.listTools()).tools;
-    assert.deepEqual(
-      tools.map((t) => t.name).sort(),
-      disabled ? [] : ['inbox', 'list', 'mark_read', 'reply', 'send', 'status'].map((s) => 'orchestra_peer_' + s)
-    );
+    assert.deepEqual(tools.map((t) => t.name).sort(), disabled ? [] : inventory(collab));
     for (const t of tools) assert.ok(t.annotations && t.inputSchema && t.outputSchema);
     const call = async (action, args = {}, error) => {
-      const result = await client.callTool({ name: 'orchestra_peer_' + action, arguments: args });
+      const result = await client.callTool({ name: toolName(action), arguments: args });
       const packet = result.structuredContent;
       assert.ok(
         packet && typeof packet === 'object' && 'ok' in packet && 'error' in packet && 'data' in packet,

@@ -7,6 +7,7 @@ import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { join, resolve } from 'node:path';
 import { peerTools } from './contract.mjs';
+import { collabTools } from './collab-contract.mjs';
 
 const root = resolve(import.meta.dirname, '../..');
 const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
@@ -29,6 +30,18 @@ const files = [
   'codex-demo',
   'mobile',
   'mobile-site',
+  'collab',
+  'collab-access',
+  'collab-contract',
+  'collab-demo',
+  'collab-relay',
+  'collab-rules',
+  'collab-run',
+  'collab-schema',
+  'collab-store',
+  'collab-sync',
+  'collab-team',
+  'collab-worker',
 ];
 for (const name of files) {
   const file = join(import.meta.dirname, name + '.mjs');
@@ -38,17 +51,18 @@ for (const name of files) {
 
 // Reuse the bundler already pinned by the repository's Vitest/Vite installation.
 // Each entry remains a normal Node module. Keep the demo import separate so its main guard works.
-const entries = ['cli', 'demo', 'codex-demo', 'mobile-site'];
+const entries = ['cli', 'demo', 'codex-demo', 'mobile-site', 'collab-demo', 'collab-worker'];
 async function bundleOffline() {
   const runtime = pkg.devDependencies?.rolldown
-    ? import.meta.url : createRequire(import.meta.resolve('vitest')).resolve('vite');
+    ? import.meta.url
+    : createRequire(import.meta.resolve('vitest')).resolve('vite');
   const { rolldown } = await import(pathToFileURL(createRequire(runtime).resolve('rolldown')).href);
   const packages = new Set();
   for (const name of entries) {
     const bundle = await rolldown({
       input: join(import.meta.dirname, name + '.mjs'),
       platform: 'node',
-      external: ['./demo.mjs'],
+      external: ['./demo.mjs', './collab-demo.mjs'],
     });
     try {
       const result = await bundle.write({
@@ -94,19 +108,22 @@ const dependencies = Object.fromEntries(
 const manifest = {
   name: 'orchestra-peer',
   private: true,
-  version: '1.0.0',
+  version: '1.1.0',
   type: 'module',
   engines: pkg.engines,
   dependencies: values.offline ? {} : dependencies,
-  scripts: { demo: 'node demo.mjs', codex: 'node codex-demo.mjs' },
+  scripts: { demo: 'node demo.mjs', codex: 'node codex-demo.mjs', collab: 'node collab-demo.mjs' },
 };
 writeFileSync(join(target, 'package.json'), JSON.stringify(manifest, null, 2) + '\n');
 writeFileSync(join(target, 'tools.json'), JSON.stringify(peerTools, null, 2) + '\n');
+writeFileSync(join(target, 'collab-tools.json'), JSON.stringify(collabTools, null, 2) + '\n');
+copyFileSync(join(import.meta.dirname, 'COLLABORATION.md'), join(target, 'COLLABORATION.md'));
 console.log(
   JSON.stringify({
     output: target,
     modules: values.offline ? entries.length : files.length,
     offline: !!values.offline,
     tools: peerTools.length,
+    optInTools: collabTools.length,
   })
 );

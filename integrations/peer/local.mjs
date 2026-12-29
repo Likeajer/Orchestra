@@ -16,6 +16,8 @@ import {
   verifiedDevice,
 } from './common.mjs';
 import { sameLink } from './wire.mjs';
+import { cleanCollab } from './collab-store.mjs';
+import { retire } from './collab-access.mjs';
 
 const schema = `CREATE TABLE owner(device TEXT PRIMARY KEY,enabled INTEGER,failures INTEGER DEFAULT 0,retry_at INTEGER DEFAULT 0,error TEXT);
 CREATE TABLE contacts(n INTEGER PRIMARY KEY AUTOINCREMENT,peer_ref TEXT UNIQUE,invite_ref TEXT UNIQUE,
@@ -61,7 +63,7 @@ const next = {
 export function openLocal(root, { initialize = false, clock = Date.now } = {}) {
   const profile = profileAt(root),
     limits = profile.limits;
-  const sql = database(root, 'peer.sqlite', limits, schema, initialize);
+  const sql = database(root, 'peer.sqlite', limits, schema, initialize, 2);
   const { one, run, rows, atomic, space } = sql;
   if (initialize) run('INSERT INTO owner(device,enabled) VALUES(?,0)', profile.device_ref);
   // A copied profile cannot silently select a different local ledger.
@@ -100,6 +102,7 @@ export function openLocal(root, { initialize = false, clock = Date.now } = {}) {
   }
   // Revocation wins over a late pull. A submitted but unconfirmed item cannot be claimed undelivered.
   function invalidate(c, state) {
+    retire({ ...sql, clock, limits, enabled, find }, c.peer_ref);
     run('UPDATE contacts SET state=?,sync_error=NULL,retry_at=0,failures=0 WHERE peer_ref=?', state, c.peer_ref);
     run(
       "UPDATE operations SET state=CASE WHEN attempts=0 AND state<>'relay_accepted' THEN 'rejected' ELSE 'needs_review' END," +
@@ -448,6 +451,7 @@ export function openLocal(root, { initialize = false, clock = Date.now } = {}) {
   function clean() {
     return atomic(() => {
       const cutoff = clock() - limits.history_days * day;
+      cleanCollab({ ...sql, limits, clock });
       run('DELETE FROM previews WHERE expires<=?', clock());
       const dropped = run(
         'DELETE FROM messages WHERE sent_at<? AND ack_pending=0 AND NOT EXISTS ' +

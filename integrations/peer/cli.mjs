@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // The owner's terminal is the only approval surface. Passwords and tickets never enter argv.
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync, statSync } from 'node:fs';
 import { parseArgs } from 'node:util';
 import { resolve } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -11,6 +11,9 @@ import { listenRelay } from './wire.mjs';
 import { openLocal } from './local.mjs';
 import { pairing, synchronizer } from './sync.mjs';
 import { stdio } from './mcp.mjs';
+import { collaboration } from './collab.mjs';
+import { runLocal } from './collab-run.mjs';
+import { verifyCurrent } from './collab-sync.mjs';
 
 // Escape terminal controls including bidi overrides in user-supplied previews.
 const safe = (value) =>
@@ -56,7 +59,7 @@ function argumentsFor(args) {
     disable: [],
     invite: [],
     redeem: [],
-    'mobile-link': ['mobile-root'],
+    'mobile-link': ['mobile-root', 'collab'],
     'mobile-unlink': ['mobile-root'],
     'pair-info': [],
     confirm: ['alias'],
@@ -67,9 +70,22 @@ function argumentsFor(args) {
     revoke: [],
     clean: [],
     info: [],
+    'collab-open': [],
+    'collab-close': [],
+    'collab-info': [],
+    'collab-plan': ['file'],
+    'collab-show': [],
+    'collab-approve': [],
+    'collab-reject': [],
+    'collab-run': ['file'],
+    'collab-export': ['file', 'out'],
+    'collab-report': ['file', 'out'],
   };
   if (!Object.hasOwn(opts, command)) fail('INVALID_ARGUMENT');
-  const choices = ['home', ...opts[command]].map((k) => [k, { type: k === 'test-loopback' ? 'boolean' : 'string' }]);
+  const choices = ['home', ...opts[command]].map((k) => [
+    k,
+    { type: ['test-loopback', 'collab'].includes(k) ? 'boolean' : 'string' },
+  ]);
   let parsed;
   try {
     parsed = parseArgs({
@@ -93,6 +109,11 @@ function argumentsFor(args) {
     'reject',
     'revoke',
     'mobile-link',
+    'collab-open',
+    'collab-close',
+    'collab-show',
+    'collab-approve',
+    'collab-reject',
   ].includes(command)
     ? 1
     : 0;
@@ -137,6 +158,70 @@ async function start(home, opt) {
   } finally {
     service.close();
   }
+}
+// Operator data is supplied only by a local file. Neither peers nor MCP clients can select an input/output path.
+function localInput(path) {
+  if (!path) fail('INVALID_ARGUMENT');
+  try {
+    const info = statSync(resolve(path));
+    if (!info.isFile() || info.size > 32768) fail('INVALID_ARGUMENT');
+    return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(readFileSync(resolve(path))));
+  } catch {
+    fail('INVALID_ARGUMENT');
+  }
+}
+async function manageCollab(store, cmd, key, opt, input) {
+  const coop = collaboration(store);
+  if (cmd === 'collab-open') return coop.join(key);
+  if (cmd === 'collab-close') return coop.leave(key);
+  if (cmd === 'collab-info')
+    return {
+      channels: coop.channels(),
+      ...(coop.available()
+        ? {
+            ...coop.list(),
+            drafts: store.rows(
+              "SELECT operation_ref,peer_ref FROM collab_drafts WHERE state='pending_approval' ORDER BY created LIMIT 50"
+            ),
+          }
+        : {}),
+    };
+  if (cmd === 'collab-plan') return coop.plan(localInput(opt.file));
+  if (cmd === 'collab-run') {
+    const args = localInput(opt.file);
+    await verifyCurrent(store, args.peer_ref);
+    return runLocal(store, args);
+  }
+  if (cmd === 'collab-report') {
+    if (!opt.out) fail('INVALID_ARGUMENT');
+    const page = coop.events(localInput(opt.file));
+    writeFileSync(resolve(opt.out), JSON.stringify(page) + '\n', { flag: 'wx', mode: 0o600 });
+    return { events: page.items.length, next_cursor: page.next_cursor };
+  }
+  if (cmd === 'collab-export') {
+    if (!opt.out) fail('INVALID_ARGUMENT');
+    const args = localInput(opt.file);
+    await verifyCurrent(store, args.peer_ref);
+    const item = coop.readArtifact(args);
+    writeFileSync(resolve(opt.out), JSON.stringify(item.data), { flag: 'wx', mode: 0o600 });
+    return { artifact_ref: item.artifact_ref, sha256: item.sha256, until: item.until };
+  }
+  if (cmd === 'collab-reject') {
+    const row = store.one(
+      "SELECT approval FROM collab_drafts WHERE operation_ref=? AND state='pending_approval'",
+      parse(ref, key)
+    );
+    if (!row) fail('NOT_FOUND');
+    return coop.approve(key, row.approval, false);
+  }
+  const detail = coop.show(key);
+  if (cmd === 'collab-show') return detail;
+  if (cmd !== 'collab-approve') fail('INVALID_ARGUMENT');
+  prompt('核对收件人、权限、任务版本、预算及将要共享的 event 字段。来信不具备执行权限。\n' + safe(detail));
+  const approval = await input.line('核准本次操作请键入上面显示的 approval_ref');
+  if (['deliver', 'dependencies', 'agent_result'].includes(detail.command.type) || detail.command.decision === 'accept')
+    await verifyCurrent(store, detail.peer_ref);
+  return coop.approve(key, approval, true);
 }
 async function main() {
   const { cmd, home, opt, key } = argumentsFor(process.argv.slice(2));
@@ -200,10 +285,11 @@ async function main() {
         const mobile = resolve(opt['mobile-root']);
         if (cmd === 'mobile-unlink') return unbindMobile(store, mobile);
         store.enabled();
-        return bindMobile(store, mobile, key);
+        return bindMobile(store, mobile, key, !!opt.collab);
       }
       if (cmd === 'clean') return store.clean();
       store.enabled();
+      if (cmd.startsWith('collab-')) return await manageCollab(store, cmd, key, opt, input);
       if (['show', 'approve', 'reject'].includes(cmd)) {
         const detail = store.show(key);
         if (cmd === 'show') return detail;

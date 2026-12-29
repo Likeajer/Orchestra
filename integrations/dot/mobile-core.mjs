@@ -73,10 +73,13 @@ export async function openCompanion(root, request, host, wakes, desktopOptions, 
     received.run('INSERT OR IGNORE INTO mobile_inbox(id,grant_id,created) VALUES(?,?,?)', id, principal, created);
     if (received.one('SELECT grant_id FROM mobile_inbox WHERE id=?', id).grant_id !== principal) reject('FORBIDDEN');
     let result;
-    if (name.startsWith('orchestra_peer_')) {
+    if (name.startsWith('orchestra_peer_') || name.startsWith('orchestra_collab_')) {
+      if (name.startsWith('orchestra_collab_') && !(deployment.channel?.peer && deployment.channel?.collab))
+        reject('FORBIDDEN');
+      if (deployment.channel && !deployment.channel.peer) reject('FORBIDDEN');
       // Peer drafts and inbox are granted separately. Never fall through to Desktop or workshop execution.
       const { mobileCall } = await import('../peer/mobile.mjs');
-      result = mobileCall({ root, principal, gate, device: registered.config.device_ref }, name, args);
+      result = await mobileCall({ root, principal, gate, device: registered.config.device_ref }, name, args);
     } else if (name === 'orchestra_develop') {
       if (!workshop) reject('FORBIDDEN');
       const checked = developmentInput.safeParse(args);

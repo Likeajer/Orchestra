@@ -1,6 +1,6 @@
 {
   "name": "orchestra-mcp",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Self-hosted MCP tools for owner-controlled Codex access and peer messaging",
   "private": true,
   "type": "module",
@@ -9,11 +9,13 @@
   "scripts": {
     "test": "node --test --test-concurrency=2 integrations/peer/*.test.mjs integrations/orchestra/*.test.mjs integrations/dot/*.test.mjs",
     "demo": "node integrations/peer/demo.mjs",
+    "demo:collab": "node integrations/peer/collab-demo.mjs",
     "demo:codex": "node integrations/peer/codex-demo.mjs",
     "demo:mobile": "node --test integrations/orchestra/owner.test.mjs",
     "mobile": "node integrations/orchestra/main.mjs",
     "peer": "node integrations/peer/cli.mjs",
-    "build:peer": "node integrations/peer/build.mjs"
+    "build:peer": "node integrations/peer/build.mjs",
+    "build:offline": "node scripts/build-offline.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.30.0",

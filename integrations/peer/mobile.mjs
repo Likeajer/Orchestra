@@ -5,10 +5,11 @@ import { existsSync, readFileSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { fail, failure, parse, readPrivate, ref, writePrivate } from './common.mjs';
 import { callPeer, isPeerTool } from './contract.mjs';
+import { callLiveCollab, collabTools } from './collab-contract.mjs';
 import { openLocal } from './local.mjs';
 
 const file = 'peer-access.json';
-export function bindMobile(store, root, grant) {
+export function bindMobile(store, root, grant, collab = false) {
   const db = new DatabaseSync(join(root, 'identity.sqlite'), { readOnly: true });
   try {
     const row = db
@@ -26,7 +27,13 @@ export function bindMobile(store, root, grant) {
     )
       fail('FORBIDDEN');
     if (existsSync(join(root, file))) fail('ALREADY_LINKED');
-    writePrivate(root, file, { grant, device: row.device_ref, home: store.root, identity: store.profile.device_ref });
+    writePrivate(root, file, {
+      grant,
+      device: row.device_ref,
+      home: store.root,
+      identity: store.profile.device_ref,
+      collab,
+    });
     return { linked: true, device_ref: row.device_ref };
   } finally {
     db.close();
@@ -39,10 +46,12 @@ export function unbindMobile(store, root) {
 }
 
 // Called only after mobileService has checked the authenticated Site job, owner and replay generation.
-export function mobileCall({ root, principal, device, gate }, name, args) {
+export async function mobileCall({ root, principal, device, gate }, name, args) {
   try {
-    if (!isPeerTool(name) || !existsSync(join(root, file))) fail('DISABLED');
+    const collaboration = collabTools.some((t) => t.name === name);
+    if ((!isPeerTool(name) && !collaboration) || !existsSync(join(root, file))) fail('DISABLED');
     const link = readPrivate(root, file);
+    if (collaboration && link.collab !== true) fail('DISABLED');
     const { device_ref, ...input } = args;
     if (link.grant !== principal || !gate.allowed(principal) || link.device !== device || device_ref !== device)
       fail('FORBIDDEN');
@@ -54,7 +63,11 @@ export function mobileCall({ root, principal, device, gate }, name, args) {
         if (input.limit === undefined) input.limit = 3;
         if (input.limit > 3) fail('INVALID_ARGUMENT');
       }
-      return callPeer(local, name, input);
+      if (name === 'orchestra_collab_list') {
+        if (input.limit === undefined) input.limit = 10;
+        if (input.limit > 10) fail('INVALID_ARGUMENT');
+      }
+      return collaboration ? await callLiveCollab(local, name, input) : callPeer(local, name, input);
     } finally {
       local.close();
     }

@@ -6,7 +6,9 @@ import { join, resolve } from 'node:path';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
 import assert from 'node:assert/strict';
-import { demo } from './demo.mjs';
+import { demo, inventory, toolName } from './demo.mjs';
+import { collabDemo } from './collab-demo.mjs';
+const collab = process.argv.includes('--collab');
 
 const binary = process.argv[2] || process.env.CODEX_CLI_PATH;
 if (!binary) throw Error('Supply the Codex executable');
@@ -110,15 +112,18 @@ async function codex(lab, name) {
       server = 'orchestra_peer';
     const info = await rpc('mcpServerStatus/list', { threadId, detail: 'full' });
     const names = Object.keys(info.data.find((s) => s.name === server)?.tools ?? {});
-    assert.deepEqual(
-      names.sort(),
-      ['inbox', 'list', 'mark_read', 'reply', 'send', 'status'].map((k) => 'orchestra_peer_' + k)
-    );
-    async function call(action, args = {}) {
-      const tool = 'orchestra_peer_' + action;
+    assert.deepEqual(names.sort(), inventory(collab));
+    async function call(action, args = {}, error = undefined) {
+      const tool = toolName(action);
       const r = await rpc('mcpServer/tool/call', { threadId, server, tool, arguments: args });
       const packet = r.structuredContent ?? JSON.parse(r.content[0].text);
+      if (error) {
+        assert.equal(packet.error, error);
+        return packet;
+      }
       if (!packet.ok) throw Error(action + ' ' + packet.error);
+      if (action === 'collab_draft')
+        calls.push({ device: name, tool, operation_ref: packet.data.operation_ref, state: packet.data.state });
       if (['send', 'reply'].includes(action))
         calls.push({ device: name, tool, message_id: packet.data.message_id, state: packet.data.state });
       return packet.data;
@@ -130,15 +135,16 @@ async function codex(lab, name) {
   }
 }
 try {
-  const result = await demo(codex);
+  const result = collab ? await collabDemo(codex) : await demo(codex);
   assert.equal(modelRequests, 0);
   assert.equal(turns, 0);
-  assert.equal(calls.length, 4);
+  if (collab) assert.ok(calls.length >= 12);
+  else assert.equal(calls.length, 4);
   console.log(
     JSON.stringify(
       {
         ...result,
-        case: 'T10',
+        case: collab ? 'P1-P2-native' : 'T10',
         version: execFileSync(binary, ['--version'], { encoding: 'utf8', windowsHide: true }).trim(),
         method: 'mcpServer/tool/call',
         modelRequests,

@@ -9,6 +9,7 @@
 | Orchestra Mobile | Your own paired device, outbound-only companion, HTTPS MCP endpoint | `integrations/orchestra/main.mjs gateway`, `agent`, `client` |
 | Dot Control | Local stdio, separate pairing, project policy, approval and receipt ledger | `integrations/orchestra/main.mjs dot` |
 | Orchestra Peer | Confirmed two-device text, quotes and durable ACKs | `integrations/peer/cli.mjs mcp` |
+| [Collaboration](integrations/peer/COLLABORATION.md) | Opt-in project permissions, local Workers, reviewed evidence and versioned teams | Same Peer MCP after bilateral `collab-open` |
 
 ## Quick start
 
@@ -18,10 +19,15 @@ Node.js 24.21 or newer is required. In a fresh checkout run these commands.
 npm ci --ignore-scripts
 npm run demo:mobile
 npm run demo
+npm run demo:collab
 npm test
 ```
 
 The first demo runs an isolated HTTP MCP gateway and a real stdio client. It uses a synthetic model port to exercise authorization, local approval, completion, restart and revocation. The second starts independent peer Bridges and a private relay on loopback. For real Codex registry and tool calls without paid inference, run `node integrations/peer/codex-demo.mjs /absolute/path/to/codex`. It requires the app-server method `mcpServer/tool/call`. See [Peer instructions](integrations/peer/README.md).
+
+The third demo uses four isolated owners, the same authenticated relay, real MCP calls and three fixed local Workers. Version changes invalidate dependent work, including an offline reviewer. To verify the MCP registry with four real Codex app-servers and no paid inference, use `node integrations/peer/codex-demo.mjs /absolute/path/to/codex --collab`. [The collaboration guide](integrations/peer/COLLABORATION.md) covers operator review, quotas, data scope and rollback.
+
+To build a portable offline folder from the source checkout, run `npm run build:offline`. The generated folder includes its library notices and needs only Node for the core demos. When using a prebuilt folder, skip `npm ci`. No Git checkout, npm account, cloud identity, web page or phone application is needed to run the tools.
 
 ## Mobile MCP
 
@@ -76,6 +82,8 @@ node integrations/orchestra/main.mjs stop --home /private/agent
 - `--wake` at gateway initialization also requires a local `wake-token`, a compatible running Bridge, project permission and an explicit external grant. The existing Manager must already be eligible. The public package never creates a Manager wait or changes a Goal.
 - `--workshop` enables the isolated ZIP entry `orchestra_develop`. Grant the dedicated `workshop` project. Use the owner CLI `upload --config /secure/client.json --file source.zip` and `download OPERATION_REF --config /secure/client.json --out result.zip`. Inputs and artifacts expire after one hour. The fixed test path requires a reviewed Windows MXC environment, Python 3.13, and a local toolchain file selected by `ORCHESTRA_TOOLCHAIN` containing absolute `python`, `node`, `codex` paths and verified `nodeSha256`, `codexSha256` values. Code Mode also needs `codeModeHostSha256` and the local `enable-code-host` marker. Missing prerequisites fail closed. No executable or binary approval is distributed.
 - `--peer` adds the six P0 tools to the owner catalog. The Peer owner must separately run `mobile-link GRANT_ID --mobile-root /private/agent --home /private/peer`. Each request carries the correct `device_ref`. Approval remains local. Revoking either grant blocks access.
+
+- `--peer --collab` additionally advertises five collaboration tools. Separately bind the grant with `mobile-link GRANT_ID --mobile-root /private/agent --home /private/peer --collab`. A prior text-only binding remains text-only. Local opt-in and owner approvals remain mandatory.
 
 ### Operating boundaries
 

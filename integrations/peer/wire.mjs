@@ -7,17 +7,25 @@ import { codes, credential, fail, failure, parse, PeerError, prose, ref, relayOr
 
 const ordinal = z.int().nonnegative();
 const stamp = { relation_id: ref, generation: time, conversation_id: ref };
+// An optional channel is valid only for an independently confirmed collaboration generation.
+const channel = { channel_id: ref.optional() };
 const content = {
+  ...channel,
   ...stamp,
   message_id: ref,
   sent_at: time,
   expires_at: time,
   text: prose,
-  kind: z.enum(['text', 'reply']),
+  kind: z.enum(['text', 'reply', 'collab']),
   reply_to: ref.nullable(),
 };
 function validReference(v) {
-  return (v.kind === 'reply') === (v.reply_to !== null) && v.message_id !== v.reply_to && v.sent_at < v.expires_at;
+  return (
+    (v.kind === 'collab') === !!v.channel_id &&
+    (v.kind === 'reply') === (v.reply_to !== null) &&
+    v.message_id !== v.reply_to &&
+    v.sent_at < v.expires_at
+  );
 }
 export const envelope = z
   .strictObject({ version: z.literal(1), ...content, relay_cursor: time })
@@ -37,6 +45,7 @@ export const view = z.strictObject({
 const result = z
   .strictObject({
     ...stamp,
+    ...channel,
     message_id: ref,
     state: z.enum(['relay_accepted', 'received', 'expired', 'needs_review']),
     received_at: time.nullable(),
@@ -59,13 +68,23 @@ const operations = {
   confirm: [{ ...invitation, check_code: checked }, view],
   cancel: [invitation, view],
   revoke: [stamp, view],
+  subscription: [
+    { ...stamp, nonce: ref, intent: z.enum(['join', 'check', 'leave']) },
+    z.strictObject({
+      ...stamp,
+      nonce: ref,
+      channel_id: ref.nullable(),
+      pending_through: ordinal,
+      state: z.enum(['joining', 'active', 'closed']),
+    }),
+  ],
   submit: [content, result],
   pull: [
-    { ...stamp, after: ordinal, limit: z.int().min(1).max(16).optional() },
-    z.strictObject({ ...stamp, items: z.array(envelope).max(16) }),
+    { ...stamp, ...channel, after: ordinal, limit: z.int().min(1).max(16).optional() },
+    z.strictObject({ ...stamp, ...channel, items: z.array(envelope).max(16) }),
   ],
-  ack: [{ ...stamp, message_id: ref, relay_cursor: time }, result],
-  status: [{ ...stamp, message_id: ref }, result],
+  ack: [{ ...stamp, ...channel, message_id: ref, relay_cursor: time }, result],
+  status: [{ ...stamp, ...channel, message_id: ref }, result],
 };
 const input = Object.fromEntries(
   Object.entries(operations).map(([action, [fields]]) => [
@@ -76,7 +95,7 @@ const input = Object.fromEntries(
 export function decode(value) {
   if (value?.version !== 1) fail('INVALID_VERSION');
   if (typeof value.action !== 'string' || !Object.hasOwn(input, value.action)) fail('INVALID_TYPE');
-  if (value.action === 'submit' && !['text', 'reply'].includes(value.kind)) fail('INVALID_TYPE');
+  if (value.action === 'submit' && !['text', 'reply', 'collab'].includes(value.kind)) fail('INVALID_TYPE');
   const data = parse(input[value.action], value);
   if (value.action === 'submit' && !validReference(data)) fail('INVALID_REFERENCE');
   return data;

@@ -16,6 +16,7 @@ import {
   checkText,
 } from './common.mjs';
 import { boundary, decode, response, sameLink } from './wire.mjs';
+import { prepareChannel, guardChannel } from './collab-relay.mjs';
 
 const schema = `CREATE TABLE devices(device TEXT PRIMARY KEY,enabled INTEGER NOT NULL);
 CREATE TABLE links(generation INTEGER PRIMARY KEY AUTOINCREMENT, invite_ref TEXT UNIQUE, ticket TEXT UNIQUE,
@@ -40,11 +41,30 @@ export function initializeRelay(root, settings = {}) {
 // A revocation fence invalidates invitations issued before that cut, even if redeemed later.
 export function openRelay(root, clock = Date.now) {
   const limits = parse(limitsSchema, readPrivate(root, 'policy.json'));
-  const { one, rows, run, atomic, space, close } = database(root, 'relay.sqlite', limits);
+  const { one, rows, run, atomic, space, close } = database(root, 'relay.sqlite', limits, undefined, false, 2);
+  // Upgrade pre-collaboration relays under the same write lock as a concurrent startup.
+  atomic(() => {
+    if (!one("SELECT 1 FROM pragma_table_info('messages') WHERE name='channel'"))
+      run('ALTER TABLE messages ADD COLUMN channel TEXT');
+    run(
+      'CREATE TABLE IF NOT EXISTS subscriptions(channel TEXT PRIMARY KEY,link TEXT,issuer_nonce TEXT,applicant_nonce TEXT,closed INTEGER DEFAULT 0)'
+    );
+    run('CREATE UNIQUE INDEX IF NOT EXISTS open_channel ON subscriptions(link) WHERE closed=0');
+    run('CREATE INDEX IF NOT EXISTS channel_issuer ON subscriptions(link,issuer_nonce)');
+    run('CREATE INDEX IF NOT EXISTS channel_applicant ON subscriptions(link,applicant_nonce)');
+    run(
+      'CREATE INDEX IF NOT EXISTS collab_pending ON messages(channel,seq) WHERE channel IS NOT NULL AND body IS NOT NULL'
+    );
+    prepareChannel(run);
+    // A version-1 relay lacks the channel filter and must never open a mixed mailbox.
+    if (one('PRAGMA user_version').user_version === 1) run('PRAGMA user_version=2');
+  });
   const deviceAllowed = (key) => one('SELECT 1 FROM devices WHERE device=? AND enabled=1', key);
   // Keep a tombstone for the offline endpoint, even after the delivery records expire.
   function withdraw(r) {
     run("UPDATE links SET state='revoked',ticket=NULL,code=NULL WHERE relation_id=?", r.relation_id);
+    run('UPDATE subscriptions SET closed=1 WHERE link=?', r.relation_id);
+    run('DELETE FROM collab_fences WHERE channel IN (SELECT channel FROM subscriptions WHERE link=?)', r.relation_id);
     run('INSERT OR REPLACE INTO fences SELECT ?,MAX(generation) FROM links', r.pair);
     run('UPDATE messages SET body=NULL WHERE link=? AND body IS NOT NULL', r.relation_id);
   }
@@ -172,6 +192,50 @@ export function openRelay(root, clock = Date.now) {
     }
     return present(member('invite_ref', p.invite_ref, me, now), me);
   }
+  // Each side can retire its own consent, including a join whose response was lost.
+  // Retired nonces cannot be replayed to restore an old grant or clear the next channel.
+  function subscription(r, me, p) {
+    const side = r.issuer === me ? 'issuer_nonce' : 'applicant_nonce';
+    const link = r.relation_id;
+    let slot = one('SELECT * FROM subscriptions WHERE link=? AND ' + side + '=?', link, p.nonce);
+    const closed = { ...boundary(r), nonce: p.nonce, channel_id: null, state: 'closed', pending_through: 0 };
+    if (slot?.closed) return closed;
+    if (p.intent === 'leave') {
+      if (slot) {
+        run('UPDATE subscriptions SET closed=1 WHERE channel=?', slot.channel);
+        run('UPDATE messages SET body=NULL WHERE channel=?', slot.channel);
+        run('DELETE FROM collab_fences WHERE channel=?', slot.channel);
+      } else {
+        space();
+        run('INSERT INTO subscriptions(channel,link,' + side + ',closed) VALUES(?,?,?,1)', id(), link, p.nonce);
+      }
+      return closed;
+    }
+    if (!slot) {
+      if (p.intent === 'check') return closed;
+      slot = one('SELECT * FROM subscriptions WHERE link=? AND closed=0', link);
+      if (slot?.[side]) fail('ALREADY_LINKED');
+      if (!slot) {
+        space();
+        run('INSERT INTO subscriptions(channel,link) VALUES(?,?)', id(), link);
+      }
+      run('UPDATE subscriptions SET ' + side + '=? WHERE link=? AND closed=0', p.nonce, link);
+      slot = one('SELECT * FROM subscriptions WHERE link=? AND closed=0', link);
+    }
+    const pending = one(
+      'SELECT max(seq) n FROM messages WHERE channel=? AND sender<>? AND body IS NOT NULL AND expires>?',
+      slot.channel,
+      me,
+      clock()
+    );
+    return {
+      ...boundary(r),
+      nonce: p.nonce,
+      channel_id: slot.channel,
+      pending_through: pending.n ?? 0,
+      state: slot.issuer_nonce && slot.applicant_nonce ? 'active' : 'joining',
+    };
+  }
   // Registration, enqueue, delivery selection, ACK and revocation each serialize in one SQLite transaction.
   function exchange(me, p, now) {
     const r = member('relation_id', p.relation_id, me, now);
@@ -186,11 +250,24 @@ export function openRelay(root, clock = Date.now) {
     }
     if (r.state === 'revoked') fail('REVOKED');
     if (r.state !== 'active' || !r.left_ok || !r.right_ok || !deviceAllowed(peer)) fail('NOT_ACTIVE');
+    if (p.action === 'subscription') return subscription(r, me, p);
+    const channel = p.channel_id ?? null;
+    if (
+      channel &&
+      !one(
+        'SELECT 1 FROM subscriptions WHERE link=? AND channel=? AND closed=0 AND issuer_nonce IS NOT NULL AND applicant_nonce IS NOT NULL',
+        link,
+        channel
+      )
+    )
+      fail('REVOKED');
+    const routing = channel ? { channel_id: channel } : {};
     if (p.action === 'pull') {
       const selected = rows(
-        'SELECT * FROM messages WHERE link=? AND sender=? AND seq>? AND body IS NOT NULL AND expires>? ORDER BY seq LIMIT ?',
+        'SELECT * FROM messages WHERE link=? AND sender=? AND channel IS ? AND seq>? AND body IS NOT NULL AND expires>? ORDER BY seq LIMIT ?',
         link,
         peer,
+        channel,
         p.after,
         now,
         p.limit ?? 16
@@ -203,18 +280,20 @@ export function openRelay(root, clock = Date.now) {
           message_id: m.message_id,
           relay_cursor: m.seq,
           text: m.body,
-          kind: m.reply_to ? 'reply' : 'text',
+          ...routing,
+          kind: channel ? 'collab' : m.reply_to ? 'reply' : 'text',
           reply_to: m.reply_to,
           sent_at: m.sent,
           expires_at: m.expires,
         };
       });
-      return { ...boundary(r), items };
+      return { ...boundary(r), ...routing, items };
     }
     // Direction comes from the authenticated connection. ACK requires a previous delivery selection.
     const lookup = (sender) =>
       one('SELECT * FROM messages WHERE link=? AND sender=? AND message_id=?', link, sender, p.message_id);
     let m = lookup(p.action === 'ack' ? peer : me);
+    if (m && m.channel !== channel) fail('INVALID_REFERENCE');
     if (p.action === 'submit') {
       checkText(p.text, limits);
       const seal = digest(JSON.stringify([p.sent_at, p.expires_at, p.reply_to, p.kind, p.text]));
@@ -227,7 +306,7 @@ export function openRelay(root, clock = Date.now) {
         if (
           p.reply_to &&
           !one(
-            'SELECT 1 FROM messages WHERE link=? AND sender=? AND message_id=? AND handed IS NOT NULL',
+            'SELECT 1 FROM messages WHERE link=? AND sender=? AND message_id=? AND channel IS NULL AND handed IS NOT NULL',
             link,
             peer,
             p.reply_to
@@ -251,8 +330,9 @@ export function openRelay(root, clock = Date.now) {
         )
           fail('QUEUE_FULL', limits.poll_ms);
         space(Buffer.byteLength(p.text));
+        if (channel) guardChannel({ one, run }, channel, p.text, now);
         run(
-          'INSERT INTO messages(link,sender,message_id,body,seal,reply_to,sent,expires,created) VALUES(?,?,?,?,?,?,?,?,?)',
+          'INSERT INTO messages(link,sender,message_id,body,seal,reply_to,sent,expires,created,channel) VALUES(?,?,?,?,?,?,?,?,?,?)',
           link,
           me,
           p.message_id,
@@ -261,7 +341,8 @@ export function openRelay(root, clock = Date.now) {
           p.reply_to,
           p.sent_at,
           expires,
-          now
+          now,
+          channel
         );
         m = lookup(me);
       }
@@ -277,6 +358,7 @@ export function openRelay(root, clock = Date.now) {
     }
     return {
       ...boundary(r),
+      ...routing,
       message_id: m.message_id,
       relay_cursor: m.seq,
       received_at: m.received,
